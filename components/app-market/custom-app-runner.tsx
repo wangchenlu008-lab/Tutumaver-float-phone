@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useMemo, useRef, useState, useEffect, useLayoutEffect } from "react";
-import { CheckCircle2, Circle, FileJson, Layers, LoaderCircle, MoreHorizontal, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
+import { CheckCircle2, Circle, FileJson, Home, Layers, LoaderCircle, MoreHorizontal, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
 
 import type { InstalledCustomApp } from "@/lib/custom-app-types";
 import {
@@ -1962,18 +1962,95 @@ export function CustomAppRunner({
   // 换应用/重开 iframe 时清掉上一次的失败态
   useEffect(() => { setFrameFailure(null); }, [srcDoc]);
 
+  // 全局贴边悬浮球：拖拽、贴边、点击返回桌面
+  const [ballPos, setBallPos] = useState<{ x: number; y: number } | null>(null);
+  const dragRef = useRef<{ dragging: boolean; startX: number; startY: number; initX: number; initY: number; moved: boolean }>({
+    dragging: false, startX: 0, startY: 0, initX: 0, initY: 0, moved: false
+  });
+
+  const onBallPointerDown = (e: React.PointerEvent) => {
+    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    dragRef.current = {
+      dragging: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      initX: rect.left,
+      initY: rect.top,
+      moved: false,
+    };
+  };
+
+  const onBallPointerMove = (e: React.PointerEvent) => {
+    if (!dragRef.current.dragging) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) dragRef.current.moved = true;
+    const nextX = Math.max(10, Math.min(window.innerWidth - 56, dragRef.current.initX + dx));
+    const nextY = Math.max(50, Math.min(window.innerHeight - 80, dragRef.current.initY + dy));
+    setBallPos({ x: nextX, y: nextY });
+  };
+
+  const onBallPointerUp = (e: React.PointerEvent) => {
+    if (!dragRef.current.dragging) return;
+    dragRef.current.dragging = false;
+    try { (e.target as HTMLElement).releasePointerCapture(e.pointerId); } catch {}
+    if (!dragRef.current.moved) {
+      onClose();
+      return;
+    }
+    const currentX = ballPos?.x ?? (window.innerWidth - 56);
+    const snapX = currentX < window.innerWidth / 2 ? 12 : (window.innerWidth - 56);
+    setBallPos(prev => prev ? { ...prev, x: snapX } : null);
+  };
+
   return (
     <div className={`custom-app-runner${embedded ? " custom-app-runner-embedded" : ""}`}>
       {!embedded ? (
-        <div className="custom-app-runner-capsule">
-          <button type="button" className="cap-btn" onClick={() => { setMenuActionError(""); setMenuOpen(true); }} aria-label="应用菜单">
-            <MoreHorizontal size={15} strokeWidth={2.4} />
-          </button>
-          <span className="cap-divider" />
-          <button type="button" className="cap-btn" onClick={onClose} aria-label={closeLabel}>
-            <Circle size={13} strokeWidth={2.4} />
-          </button>
-        </div>
+        <>
+          <div className="custom-app-runner-capsule">
+            <button type="button" className="cap-btn" onClick={() => { setMenuActionError(""); setMenuOpen(true); }} aria-label="应用菜单">
+              <MoreHorizontal size={15} strokeWidth={2.4} />
+            </button>
+            <span className="cap-divider" />
+            <button type="button" className="cap-btn" onClick={onClose} aria-label={closeLabel}>
+              <Circle size={13} strokeWidth={2.4} />
+            </button>
+          </div>
+
+          <div
+            onPointerDown={onBallPointerDown}
+            onPointerMove={onBallPointerMove}
+            onPointerUp={onBallPointerUp}
+            style={{
+              position: "fixed",
+              left: ballPos ? `${ballPos.x}px` : "auto",
+              right: ballPos ? "auto" : "12px",
+              top: ballPos ? `${ballPos.y}px` : "auto",
+              bottom: ballPos ? "auto" : "90px",
+              width: "44px",
+              height: "44px",
+              borderRadius: "50%",
+              backgroundColor: "rgba(28, 28, 32, 0.75)",
+              backdropFilter: "blur(12px)",
+              WebkitBackdropFilter: "blur(12px)",
+              border: "1px solid rgba(255, 255, 255, 0.22)",
+              boxShadow: "0 4px 18px rgba(0, 0, 0, 0.35)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 999999,
+              cursor: "pointer",
+              userSelect: "none",
+              touchAction: "none",
+              color: "#ffffff",
+              transition: dragRef.current.dragging ? "none" : "left 0.2s cubic-bezier(0.2, 0.9, 0.3, 1), transform 0.15s ease",
+            }}
+            title="点击返回主页，按住可拖拽贴边"
+          >
+            <Home size={20} strokeWidth={2.2} />
+          </div>
+        </>
       ) : null}
       {bridgeReady ? (
         // Chromium can leave a sandboxed about:srcdoc document with a 0x0 layout tree

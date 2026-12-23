@@ -1368,6 +1368,7 @@ export async function generateCustomAppImage(app: InstalledCustomApp, record: Re
   const timeoutMs = optionalCustomAppTimeoutMs(record.timeoutMs);
   const result = await withOptionalCustomAppTimeout(timeoutMs, "ai.generateImage", signal => (
     generateImageFromConfiguredApi({
+      userInitiated: true,
       description,
       characterId,
       appId: `custom_app:${app.id}`,
