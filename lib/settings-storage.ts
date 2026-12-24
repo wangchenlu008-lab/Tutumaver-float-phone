@@ -57,19 +57,8 @@ function isUnsupportedPresetFormat(obj: Record<string, unknown>): boolean {
     return UNSUPPORTED_PRESET_FIELDS.some(f => f in obj);
 }
 
-/** World book shapes with unsupported root/entry fields. */
-const UNSUPPORTED_WB_ROOT_FIELDS = ["recursiveScan", "caseSensitive", "originalData", "globalSelect"];
-const UNSUPPORTED_WB_ENTRY_FIELDS = ["selectiveLogic", "secondary_keys", "extensions", "characterFilter", "vectorized"];
-
-function isUnsupportedWorldBookFormat(obj: Record<string, unknown>): boolean {
-    // Root-level external fields
-    if (UNSUPPORTED_WB_ROOT_FIELDS.some(f => f in obj)) return true;
-    // Dictionary entries are treated as unsupported import format
-    if (obj.entries && typeof obj.entries === "object" && !Array.isArray(obj.entries)) return true;
-    // Check entry-level external fields
-    const entries = Array.isArray(obj.entries) ? obj.entries : (obj.entries && typeof obj.entries === "object" ? Object.values(obj.entries) : []);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    if (entries.length > 0 && entries.some((e: any) => e && UNSUPPORTED_WB_ENTRY_FIELDS.some(f => f in e))) return true;
+/** World book shapes with unsupported root/entry fields. (酒馆世界书已支持解析导入，不再拦截) */
+function isUnsupportedWorldBookFormat(_obj: Record<string, unknown>): boolean {
     return false;
 }
 
@@ -562,33 +551,42 @@ export function createWorldBook(name: string): WorldBookConfig {
     };
 }
 
+function toKeyArray(v: unknown): string[] {
+    if (v == null) return [];
+    if (Array.isArray(v)) return v.map(String).map(s => s.trim()).filter(Boolean);
+    if (typeof v === "string") return v.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+    return [String(v).trim()];
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function parseWorldBookEntry(e: any): WorldBookEntry {
-    // Resolve key: support arrays, strings, and fallback field names
-    let key = "";
-    if (Array.isArray(e.key)) {
-        key = e.key.join(", ");
-    } else if (Array.isArray(e.keys)) {
-        key = e.keys.join(", ");
-    } else {
-        key = String(e.key ?? e.keysecondary ?? e.keyword ?? e.keys ?? "");
-    }
-    // Merge disable/disabled/enabled: entry is disabled if disable=true OR enabled=false
-    const isDisabled = Boolean(e.disable || e.disabled || false) || (e.enabled === false);
+    // 支持酒馆多种关键词字段命名（keys / key / keysecondary / secondary_keys / trigger 等）
+    const primaryKeys = toKeyArray(e.key ?? e.keys ?? e.Keys ?? e.trigger ?? e.triggers);
+    const secondaryKeys = toKeyArray(e.keysecondary ?? e.secondary_keys);
+    const allKeys = [...new Set([...primaryKeys, ...secondaryKeys])].join(", ");
+
+    const content = String(e.content ?? e.entry ?? e.text ?? e.value ?? "");
+    const comment = String(e.comment ?? e.name ?? e.title ?? e.memo ?? "");
+    const isDisabled = Boolean(e.disable || e.disabled || false) || (e.enabled === false) || (e.active === false);
+    const isConstant = Boolean(e.constant || e.type === "constant" || false);
+    const probability = typeof e.probability === "number" ? e.probability : 100;
+    const depth = typeof e.depth === "number" ? e.depth : (e.position === 4 ? 4 : 0);
+    const order = typeof e.order === "number" ? e.order : (typeof e.insertion_order === "number" ? e.insertion_order : (typeof e.priority === "number" ? e.priority : 50));
+
     return {
         uid: e.uid ? String(e.uid) : String(e.id || generateId("wb-entry")),
-        key,
-        content: String(e.content ?? ""),
-        comment: String(e.comment ?? e.name ?? ""),
+        key: allKeys,
+        content,
+        comment,
         use_regex: Boolean(e.use_regex || e.isRegex || false),
         disable: isDisabled,
-        constant: Boolean(e.constant || false),
+        constant: isConstant,
         position: e.position !== undefined ? (typeof e.position === "string" && /^\d+$/.test(e.position) ? Number(e.position) : e.position) : "before_char",
-        depth: Number(e.depth) || 0,
-        probability: Number(e.probability) || 100,
-        useProbability: Boolean(e.useProbability || false),
+        depth,
+        probability,
+        useProbability: Boolean(e.useProbability || probability < 100),
         role: Number(e.role) || 0,
-        insertion_order: Number(e.order ?? e.insertion_order ?? 50),
+        insertion_order: order,
     };
 }
 
@@ -633,18 +631,57 @@ export function parseWorldBookFromJson(text: string): WorldBookConfig | null {
 
         if (isUnsupportedWorldBookFormat(obj)) throw new Error(UNSUPPORTED_IMPORT_FORMAT);
 
-        const wb = createWorldBook(obj.name || "导入的世界书");
-        if (Array.isArray(obj.entries)) {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const parsedEntries = obj.entries.map((e: any) => parseWorldBookEntry(e));
+        // 提取世界书名称与简介（兼容酒馆格式与嵌在 data/character_book 内的形态）
+        const bookName = String(
+            obj.name ||
+            obj.title ||
+            obj.data?.name ||
+            obj.data?.character_book?.name ||
+            obj.character_book?.name ||
+            "导入的世界书"
+        ).trim() || "导入的世界书";
 
-            // Note: some formats might use dictionary-shaped entries.
-            wb.entries = parsedEntries;
-        } else if (typeof obj.entries === "object" && obj.entries !== null) {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const parsedEntries = Object.values(obj.entries).map((e: any) => parseWorldBookEntry(e));
-            wb.entries = parsedEntries;
+        const bookDesc = String(
+            obj.description ||
+            obj.desc ||
+            obj.data?.description ||
+            obj.data?.character_book?.description ||
+            obj.character_book?.description ||
+            ""
+        ).trim();
+
+        // 提取各形态的酒馆/小手机条目
+        let rawEntries: unknown[] = [];
+        if (Array.isArray(obj)) {
+            rawEntries = obj;
+        } else if (Array.isArray(obj.entries)) {
+            rawEntries = obj.entries;
+        } else if (obj.entries && typeof obj.entries === "object") {
+            rawEntries = Object.values(obj.entries);
+        } else if (obj.data?.character_book?.entries) {
+            const ent = obj.data.character_book.entries;
+            rawEntries = Array.isArray(ent) ? ent : Object.values(ent);
+        } else if (obj.character_book?.entries) {
+            const ent = obj.character_book.entries;
+            rawEntries = Array.isArray(ent) ? ent : Object.values(ent);
+        } else if (obj.data?.entries) {
+            const ent = obj.data.entries;
+            rawEntries = Array.isArray(ent) ? ent : Object.values(ent);
+        } else if (Array.isArray(obj.data)) {
+            rawEntries = obj.data;
+        } else if (obj.content || obj.key || obj.keys) {
+            rawEntries = [obj];
         }
+
+        if (rawEntries.length === 0) return null;
+
+        const wb = createWorldBook(bookName);
+        if (bookDesc) wb.description = bookDesc;
+        wb.entries = rawEntries.map((e, idx) => {
+            const parsed = parseWorldBookEntry(e);
+            if (!parsed.uid) parsed.uid = `wb-entry-${Date.now()}-${idx}`;
+            return parsed;
+        });
 
         return wb;
     } catch (e) {

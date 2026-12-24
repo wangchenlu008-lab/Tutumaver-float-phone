@@ -7,6 +7,7 @@ import {
     saveWorldBooks,
     createWorldBook,
     parseWorldBookFromJson,
+    parseWorldBookEntry,
     loadBindingConfig,
     UNSUPPORTED_IMPORT_FORMAT,
 } from "@/lib/settings-storage";
@@ -396,29 +397,9 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
 
     const sanitizeEntryImport = (raw: unknown, fallbackUid: string): WorldBookEntry | null => {
         if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-        const obj = raw as Record<string, unknown>;
-        if (typeof obj.content !== "string" && typeof obj.comment !== "string" && typeof obj.key !== "string" && !Array.isArray(obj.key)) return null;
-        // 兼容酒馆世界书条目：key 可能是字符串数组
-        const key = Array.isArray(obj.key)
-            ? obj.key.filter((k): k is string => typeof k === "string").join(", ")
-            : (typeof obj.key === "string" ? obj.key : "");
-        return {
-            uid: fallbackUid,
-            key,
-            content: typeof obj.content === "string" ? obj.content : "",
-            comment: typeof obj.comment === "string" ? obj.comment : "",
-            use_regex: !!obj.use_regex,
-            disable: !!obj.disable,
-            constant: !!obj.constant,
-            position: typeof obj.position === "number" || typeof obj.position === "string"
-                ? obj.position as WorldBookEntry["position"]
-                : 4,
-            depth: typeof obj.depth === "number" ? obj.depth : 4,
-            probability: typeof obj.probability === "number" ? obj.probability : 100,
-            useProbability: !!obj.useProbability,
-            role: typeof obj.role === "number" ? obj.role : 0,
-            insertion_order: typeof obj.insertion_order === "number" ? obj.insertion_order : 50,
-        };
+        const parsed = parseWorldBookEntry(raw);
+        if (!parsed.content && !parsed.comment && !parsed.key) return null;
+        return { ...parsed, uid: fallbackUid };
     };
 
     const appendImportedEntries = (book: WorldBookConfig, raws: unknown[]) => {
