@@ -401,10 +401,11 @@ export function parsePresetFromJson(text: string, fallbackName: string = "导入
             });
         }
 
-        // 提取 prompt_order：支持扁平数组或 SillyTavern 嵌套的 [{ character_id, order: [...] }]
+        // 提取 prompt_order：优先读取 SillyTavern 原生 prompt_order 保证执行顺序，辅以白白工具箱分组
         let rawOrderList: Array<{ identifier: string; enabled?: unknown }> = [];
+
+        // 1. 优先提取 SillyTavern 原生定义的 prompt_order（这是真正的执行顺序与头尾逻辑！）
         if (Array.isArray(obj.prompt_order)) {
-            // SillyTavern nesting: 找到包含 order 的元素（优先匹配有效 order）
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const orderWrapper = obj.prompt_order.find((item: any) => item && Array.isArray(item.order));
             if (orderWrapper && Array.isArray(orderWrapper.order)) {
@@ -413,6 +414,28 @@ export function parsePresetFromJson(text: string, fallbackName: string = "导入
                 rawOrderList = (obj.prompt_order as unknown[]).filter((entry: unknown): entry is { identifier: string; enabled?: unknown } =>
                     !!entry && typeof entry === "object" && typeof (entry as { identifier?: unknown }).identifier === "string"
                 );
+            }
+        }
+
+        // 2. 若原生 prompt_order 为空，再尝试白白工具箱的分组顺序作为兜底
+        if (rawOrderList.length === 0) {
+            const baibaiGroups = obj?.extensions?.baibaiToolkit?.presetPromptGroups?.groups;
+            const baibaiPrompts = obj?.extensions?.baibaiToolkit?.presetPromptGroups?.prompts;
+            if (Array.isArray(baibaiGroups) && baibaiPrompts && typeof baibaiPrompts === "object") {
+                const sortedGroups = [...baibaiGroups]
+                    .filter((g: any) => g && typeof g.id === "string")
+                    .sort((a: any, b: any) => (Number(a.order) || 0) - (Number(b.order) || 0));
+
+                const groupOrderMap = new Map<string, number>();
+                sortedGroups.forEach((g: any, idx: number) => groupOrderMap.set(g.id, idx));
+
+                const promptEntries = Object.entries(baibaiPrompts as Record<string, { groupId?: string }>);
+                promptEntries.sort(([idA, dataA], [idB, dataB]) => {
+                    const orderA = groupOrderMap.get(dataA?.groupId || "") ?? 9999;
+                    const orderB = groupOrderMap.get(dataB?.groupId || "") ?? 9999;
+                    return orderA - orderB;
+                });
+                rawOrderList = promptEntries.map(([identifier]) => ({ identifier, enabled: true }));
             }
         }
 
