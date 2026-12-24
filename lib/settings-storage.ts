@@ -375,34 +375,40 @@ export function parsePresetFromJson(text: string, fallbackName: string = "导入
         }
 
         // 兼容酒馆 (SillyTavern) 预设格式解析：
-        // 酒馆预设通常将 prompt_order 存为 [{ character_id, order: [...] }] 或 [{ identifier, enabled }]
-        // 且 prompts 里包含 main / jailbreak / worldInfo 等不同标识
         const rawPrompts = Array.isArray(obj.prompts) ? obj.prompts : [];
+        const existingPromptsMap = new Map<string, Prompt>();
+
         if (rawPrompts.length > 0) {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            preset.prompts = rawPrompts.map((p: any) => normalizePresetPromptScope({
-                identifier: p.identifier || p.name || `prompt_${Date.now()}_${Math.random().toString(36).slice(2)}`,
-                name: String(p.name || p.identifier || "未命名"),
-                role: String(p.role || "system"),
-                content: String(p.content || ""),
-                injection_depth: Number(p.injection_depth) || 0,
-                enabled: p.enabled !== false,
-                system_prompt: Boolean(p.system_prompt || false),
-                marker: Boolean(p.marker || false),
-                forbid_overrides: Boolean(p.forbid_overrides || false),
-                injection_position: Number(p.injection_position) || 0,
-                featureTag: p.featureTag || undefined,
-                followUpOnly: p.followUpOnly === true ? true : undefined,
-                tags: Array.isArray(p.tags) && p.tags.length > 0 ? p.tags.map(String) : undefined,
-            }));
+            rawPrompts.forEach((p: any) => {
+                const identifier = p.identifier || p.name || `prompt_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+                const normalized = normalizePresetPromptScope({
+                    identifier,
+                    name: String(p.name || p.identifier || "未命名"),
+                    role: String(p.role || "system"),
+                    content: String(p.content || ""),
+                    injection_depth: Number(p.injection_depth) || 0,
+                    enabled: p.enabled !== false,
+                    system_prompt: Boolean(p.system_prompt || false),
+                    marker: Boolean(p.marker || false),
+                    forbid_overrides: Boolean(p.forbid_overrides || false),
+                    injection_position: Number(p.injection_position) || 0,
+                    featureTag: p.featureTag || undefined,
+                    followUpOnly: p.followUpOnly === true ? true : undefined,
+                    tags: Array.isArray(p.tags) && p.tags.length > 0 ? p.tags.map(String) : undefined,
+                });
+                existingPromptsMap.set(identifier, normalized);
+            });
         }
 
-        // Parse prompt_order from the current flat export format or SillyTavern nested format
+        // 提取 prompt_order：支持扁平数组或 SillyTavern 嵌套的 [{ character_id, order: [...] }]
         let rawOrderList: Array<{ identifier: string; enabled?: unknown }> = [];
         if (Array.isArray(obj.prompt_order)) {
-            // SillyTavern nesting: [{ character_id: ..., order: [...] }]
-            if (obj.prompt_order.length > 0 && Array.isArray((obj.prompt_order[0] as Record<string, unknown>)?.order)) {
-                rawOrderList = (obj.prompt_order[0] as { order: Array<{ identifier: string; enabled?: unknown }> }).order;
+            // SillyTavern nesting: 找到包含 order 的元素（优先匹配有效 order）
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const orderWrapper = obj.prompt_order.find((item: any) => item && Array.isArray(item.order));
+            if (orderWrapper && Array.isArray(orderWrapper.order)) {
+                rawOrderList = orderWrapper.order;
             } else {
                 rawOrderList = (obj.prompt_order as unknown[]).filter((entry: unknown): entry is { identifier: string; enabled?: unknown } =>
                     !!entry && typeof entry === "object" && typeof (entry as { identifier?: unknown }).identifier === "string"
@@ -410,18 +416,97 @@ export function parsePresetFromJson(text: string, fallbackName: string = "导入
             }
         }
 
+        // 标准酒馆内置 Marker 映射表（酒馆 prompt_order 中包含但 prompts 数组常不包含实体的项）
+        const KNOWN_MARKER_MAP: Record<string, { name: string; marker: boolean; content?: string }> = {
+            chatHistory: { name: "◇ [短期记忆]", marker: true },
+            shortTermMemory: { name: "◇ [短期记忆]", marker: true },
+            worldInfoBefore: { name: "◇ 世界书（角色前）", marker: true },
+            worldInfoAfter: { name: "◇ 世界书（角色后）", marker: true },
+            charDescription: { name: "◇ 角色描述", marker: true },
+            charPersonality: { name: "◇ 角色性格", marker: true },
+            personaDescription: { name: "◇ 用户人设", marker: true },
+            characterRelations: { name: "◇ 角色关系", marker: true },
+            calendarSchedule: { name: "◇ 日程", marker: true },
+            memoryCore: { name: "◇ 核心记忆", marker: true },
+            memoryLongTerm: { name: "◇ 长期记忆", marker: true },
+            scenario: { name: "场景设定 (Scenario)", marker: false, content: "{{scenario}}" },
+            dialogueExamples: { name: "对话示例 (Examples)", marker: false, content: "{{mesExamples}}" },
+            authorNotes: { name: "作者注释 (Author's Note)", marker: false, content: "" },
+        };
+
+        // 按酒馆 prompt_order 的原始顺序构建 prompt_order 与 prompts，绝不打乱顺序
+        const finalPrompts: Prompt[] = [];
+        const finalOrder: PromptOrderEntry[] = [];
+        const seenIdentifiers = new Set<string>();
+
         if (rawOrderList.length > 0) {
-            preset.prompt_order = rawOrderList.map((entry) => ({
-                identifier: String(entry.identifier),
-                enabled: entry.enabled !== false,
-            }));
+            for (const entry of rawOrderList) {
+                const identifier = String(entry.identifier);
+                if (!identifier || seenIdentifiers.has(identifier)) continue;
+                seenIdentifiers.add(identifier);
+
+                const isEnabled = entry.enabled !== false;
+                finalOrder.push({ identifier, enabled: isEnabled });
+
+                let prompt = existingPromptsMap.get(identifier);
+                if (!prompt) {
+                    // prompt_order 中存在但在 prompts 数组未定义的条目（酒馆常见情况，如 chatHistory、worldInfoBefore 等）
+                    const known = KNOWN_MARKER_MAP[identifier];
+                    if (known) {
+                        prompt = {
+                            identifier,
+                            name: known.name,
+                            role: "system",
+                            content: known.content ?? "",
+                            injection_depth: 0,
+                            enabled: isEnabled,
+                            marker: known.marker,
+                        };
+                    } else if (identifier === "main") {
+                        prompt = {
+                            identifier: "main",
+                            name: "主提示词 (Main Prompt)",
+                            role: "system",
+                            content: typeof obj.main === "string" ? obj.main : (typeof obj.custom_prompt === "string" ? obj.custom_prompt : ""),
+                            injection_depth: 0,
+                            enabled: isEnabled,
+                            system_prompt: true,
+                        };
+                    } else if (identifier === "jailbreak") {
+                        prompt = {
+                            identifier: "jailbreak",
+                            name: "Jailbreak (越狱/后缀)",
+                            role: "system",
+                            content: typeof obj.jailbreak === "string" ? obj.jailbreak : "",
+                            injection_depth: 0,
+                            enabled: isEnabled,
+                        };
+                    } else {
+                        prompt = {
+                            identifier,
+                            name: identifier,
+                            role: "system",
+                            content: "",
+                            injection_depth: 0,
+                            enabled: isEnabled,
+                        };
+                    }
+                }
+                finalPrompts.push(prompt);
+            }
         }
 
-        // 导入的 JSON 没带顺序表时，按 prompts 数组顺序补一份，
-        // 保证界面看到的顺序和组装时用的顺序永远是同一份。
-        if (!preset.prompt_order?.length && preset.prompts.length > 0) {
-            preset.prompt_order = preset.prompts.map(p => ({ identifier: p.identifier, enabled: p.enabled }));
+        // 把 prompts 中存在但未包含在 prompt_order 中的其余条目追加在末尾
+        for (const [id, prompt] of existingPromptsMap.entries()) {
+            if (!seenIdentifiers.has(id)) {
+                seenIdentifiers.add(id);
+                finalPrompts.push(prompt);
+                finalOrder.push({ identifier: id, enabled: prompt.enabled });
+            }
         }
+
+        preset.prompts = finalPrompts;
+        preset.prompt_order = finalOrder;
 
         return preset;
     } catch (e) {
