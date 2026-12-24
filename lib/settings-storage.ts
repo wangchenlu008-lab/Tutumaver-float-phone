@@ -563,13 +563,15 @@ export function createWorldBook(name: string): WorldBookConfig {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function parseWorldBookEntry(e: any): WorldBookEntry {
+export function parseWorldBookEntry(e: any): WorldBookEntry {
     // Resolve key: support arrays, strings, and fallback field names
     let key = "";
     if (Array.isArray(e.key)) {
-        key = e.key.join(",");
+        key = e.key.join(", ");
+    } else if (Array.isArray(e.keys)) {
+        key = e.keys.join(", ");
     } else {
-        key = String(e.key ?? e.keysecondary ?? e.keyword ?? e.keys?.join(",") ?? "");
+        key = String(e.key ?? e.keysecondary ?? e.keyword ?? e.keys ?? "");
     }
     // Merge disable/disabled/enabled: entry is disabled if disable=true OR enabled=false
     const isDisabled = Boolean(e.disable || e.disabled || false) || (e.enabled === false);
@@ -577,7 +579,7 @@ function parseWorldBookEntry(e: any): WorldBookEntry {
         uid: e.uid ? String(e.uid) : String(e.id || generateId("wb-entry")),
         key,
         content: String(e.content ?? ""),
-        comment: String(e.comment ?? ""),
+        comment: String(e.comment ?? e.name ?? ""),
         use_regex: Boolean(e.use_regex || e.isRegex || false),
         disable: isDisabled,
         constant: Boolean(e.constant || false),
@@ -588,6 +590,40 @@ function parseWorldBookEntry(e: any): WorldBookEntry {
         role: Number(e.role) || 0,
         insertion_order: Number(e.order ?? e.insertion_order ?? 50),
     };
+}
+
+export function importCharacterBook(
+    charId: string,
+    charName: string,
+    rawBook: { name?: string; description?: string; entries?: unknown[] }
+): WorldBookConfig {
+    const bookName = rawBook.name?.trim() || `${charName || "角色"} 的世界书`;
+    const newBook = createWorldBook(bookName);
+    if (rawBook.description) newBook.description = rawBook.description;
+    if (Array.isArray(rawBook.entries)) {
+        newBook.entries = rawBook.entries.map((e, idx) => {
+            const entry = parseWorldBookEntry(e);
+            if (!entry.uid) entry.uid = `wb-entry-${Date.now()}-${idx}`;
+            return entry;
+        });
+    }
+    const currentBooks = loadWorldBooks();
+    saveWorldBooks([newBook, ...currentBooks]);
+
+    // 自动挂载世界书到角色的全局/专属绑定中
+    try {
+        const bindingConfig = loadBindingConfig();
+        const charBinding = getCharacterBinding(bindingConfig, charId);
+        const existingBookIds = charBinding.defaults.worldBookIds || [];
+        if (!existingBookIds.includes(newBook.id)) {
+            charBinding.defaults.worldBookIds = [...existingBookIds, newBook.id];
+            const nextConfig = setCharacterBinding(bindingConfig, charBinding);
+            saveBindingConfig(nextConfig);
+        }
+    } catch (e) {
+        console.error("Failed to bind character worldbook", e);
+    }
+    return newBook;
 }
 
 export function parseWorldBookFromJson(text: string): WorldBookConfig | null {

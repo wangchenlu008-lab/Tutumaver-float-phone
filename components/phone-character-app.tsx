@@ -1,6 +1,6 @@
 "use client";
 import { getChatCharacterProfile, updateChatCharacterProfile } from "@/lib/chat-profile-storage";
-import { loadBindingConfig, loadUserIdentities, resolveUserIdentity, USER_IDENTITIES_UPDATED_EVENT } from "@/lib/settings-storage";
+import { loadBindingConfig, loadUserIdentities, resolveUserIdentity, USER_IDENTITIES_UPDATED_EVENT, importCharacterBook } from "@/lib/settings-storage";
 import { userKnowledgeLevel } from "@/lib/user-knowledge";
 import { RELATION_STYLES, userRelationNode, userIdentityFromNode, type RelationKind } from "@/lib/relation-policy";
 import { updateCharacterWorldRelation } from "@/lib/character-world-storage";
@@ -965,8 +965,13 @@ function CharListView({
         if (!data) return onNotice("解析失败，请检查文件格式");
         const c = createCharacter(data);
         c.polaroidStyle = styleIdx;
+        let hasWb = false;
+        if (data.characterBook && Array.isArray(data.characterBook.entries) && data.characterBook.entries.length > 0) {
+          importCharacterBook(c.id, c.name, data.characterBook);
+          hasWb = true;
+        }
         onStartCharPlacement(c);
-        onNotice("点击画布放置角色");
+        onNotice(hasWb ? "已挂载卡内世界书 · 点击画布放置角色" : "点击画布放置角色");
       } else if (file.type === "image/png" || file.name.endsWith(".png")) {
         const buffer = await file.arrayBuffer();
         const data = parseCharacterFromPng(buffer);
@@ -982,8 +987,13 @@ function CharListView({
         }
         const c = createCharacter({ ...data, avatar });
         c.polaroidStyle = styleIdx;
+        let hasWb = false;
+        if (data.characterBook && Array.isArray(data.characterBook.entries) && data.characterBook.entries.length > 0) {
+          importCharacterBook(c.id, c.name, data.characterBook);
+          hasWb = true;
+        }
         onStartCharPlacement(c);
-        onNotice("点击画布放置角色");
+        onNotice(hasWb ? "已挂载卡内世界书 · 点击画布放置角色" : "点击画布放置角色");
       } else {
         onNotice("请选择 .json 或 .png 文件");
       }

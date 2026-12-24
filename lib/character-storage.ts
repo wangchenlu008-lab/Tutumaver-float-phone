@@ -175,7 +175,22 @@ export function exportCharacterAsJson(char: Character): void {
 export type CharacterImportData = Omit<
   Character,
   "id" | "createdAt" | "updatedAt"
->;
+> & {
+  characterBook?: {
+    name?: string;
+    description?: string;
+    entries?: unknown[];
+  };
+};
+
+function decodeUtf8Base64(b64: string): string {
+  let s = String(b64).replace(/\s+/g, "");
+  while (s.length % 4) s += "=";
+  const bin = atob(s);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder("utf-8").decode(bytes);
+}
 
 export function parseCharacterFromJson(
   text: string
@@ -192,11 +207,18 @@ export function parseCharacterFromJson(
       return null;
     }
 
+    const isTavernCard =
+      obj.spec === "chara_card_v2" ||
+      obj.spec === "chara_card_v3" ||
+      (typeof obj.data === "object" && obj.data !== null && ("first_mes" in (obj.data as Record<string, unknown>) || "mes_example" in (obj.data as Record<string, unknown>))) ||
+      ("first_mes" in obj) ||
+      ("mes_example" in obj);
+
     const src = (obj.schema === "ai_phone_character" && typeof obj.data === "object" && obj.data !== null)
       ? obj.data as Record<string, unknown>
-      : obj;
+      : (typeof obj.data === "object" && obj.data !== null ? obj.data as Record<string, unknown> : obj);
 
-    if (UNSUPPORTED_CHARACTER_IMPORT_FIELDS.some((field) => field in src || field in obj)) {
+    if (!isTavernCard && UNSUPPORTED_CHARACTER_IMPORT_FIELDS.some((field) => field in src || field in obj)) {
       throw new Error(CHAR_BLOCKED_FIELDS);
     }
 
@@ -216,9 +238,42 @@ export function parseCharacterFromJson(
       ? Math.max(1, Math.min(3, src.polaroidImageZoom))
       : undefined;
 
+    let persona = String(src.description ?? src.persona ?? "").trim();
+    if (isTavernCard) {
+      const extraParts: string[] = [];
+      if (typeof src.scenario === "string" && src.scenario.trim()) {
+        extraParts.push(`【情景设定】\n${src.scenario.trim()}`);
+      }
+      if (typeof src.creator_notes === "string" && src.creator_notes.trim()) {
+        extraParts.push(`【设定备注】\n${src.creator_notes.trim()}`);
+      }
+      if (extraParts.length > 0) {
+        persona = persona ? `${persona}\n\n${extraParts.join("\n\n")}` : extraParts.join("\n\n");
+      }
+    }
+
+    let characterBook: CharacterImportData["characterBook"] = undefined;
+    const rawCb = src.character_book || (obj as Record<string, unknown>).character_book;
+    if (rawCb && typeof rawCb === "object") {
+      const cbObj = rawCb as Record<string, unknown>;
+      let entries: unknown[] = [];
+      if (Array.isArray(cbObj.entries)) {
+        entries = cbObj.entries;
+      } else if (cbObj.entries && typeof cbObj.entries === "object") {
+        entries = Object.values(cbObj.entries);
+      }
+      if (entries.length > 0) {
+        characterBook = {
+          name: typeof cbObj.name === "string" && cbObj.name.trim() ? cbObj.name.trim() : undefined,
+          description: typeof cbObj.description === "string" ? cbObj.description : undefined,
+          entries,
+        };
+      }
+    }
+
     return {
       name: String(src.name ?? ""),
-      persona: String(src.description ?? src.persona ?? ""),
+      persona,
       avatar: validAvatar(src.avatar),
       personality: typeof src.personality === "string" && src.personality.trim() ? src.personality : undefined,
       tags: Array.isArray(src.tags) ? src.tags.map(String) : [],
@@ -238,6 +293,7 @@ export function parseCharacterFromJson(
       polaroidImageX,
       polaroidImageY,
       polaroidImageZoom,
+      characterBook,
     };
   } catch (e) {
     if (e instanceof Error && e.message === CHAR_BLOCKED_FIELDS) throw e;
@@ -310,16 +366,35 @@ export function parseCharacterFromPng(
   buffer: ArrayBuffer
 ): CharacterImportData | null {
   const u8 = new Uint8Array(buffer);
-  const charaBase64 = readPngTextChunk(u8, "ai_phone_character");
-  if (!charaBase64) return null;
 
-  try {
-    const jsonStr = decodeURIComponent(escape(atob(charaBase64)));
-    return parseCharacterFromJson(jsonStr);
-  } catch (e) {
-    if (e instanceof Error && e.message === CHAR_BLOCKED_FIELDS) throw e;
-    return null;
+  // 1. 优先尝试酒馆角色卡 PNG 常用关键字 (ccv3 / chara)
+  const ccv3Chunk = readPngTextChunk(u8, "ccv3");
+  const charaChunk = readPngTextChunk(u8, "chara");
+  const tavernChunk = ccv3Chunk || charaChunk;
+
+  if (tavernChunk) {
+    try {
+      const decodedJson = decodeUtf8Base64(tavernChunk);
+      const parsed = parseCharacterFromJson(decodedJson);
+      if (parsed) return parsed;
+    } catch (e) {
+      if (e instanceof Error && e.message === CHAR_BLOCKED_FIELDS) throw e;
+    }
   }
+
+  // 2. 尝试 Float Phone 原生关键字 (ai_phone_character)
+  const charaBase64 = readPngTextChunk(u8, "ai_phone_character");
+  if (charaBase64) {
+    try {
+      const jsonStr = decodeURIComponent(escape(atob(charaBase64)));
+      return parseCharacterFromJson(jsonStr);
+    } catch (e) {
+      if (e instanceof Error && e.message === CHAR_BLOCKED_FIELDS) throw e;
+      return null;
+    }
+  }
+
+  return null;
 }
 
 // ── CRC32 ────────────────────────────────────────────
