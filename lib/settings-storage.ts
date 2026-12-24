@@ -50,17 +50,8 @@ import { getActiveImageGenerationBindingId, getImageGenerationBindingOptions } f
 // --- Unsupported import format detection ---
 export const UNSUPPORTED_IMPORT_FORMAT = "UNSUPPORTED_IMPORT_FORMAT";
 
-/** Preset fingerprint fields never present in our exports. */
-const UNSUPPORTED_PRESET_FIELDS = [
-    // API/model provider fields
-    "chat_completion_source", "openai_model", "claude_model", "windowai_model",
-    "reverse_proxy", "proxy_password", "mancer_model", "togetherai_model",
-    "ollama_model", "preset_settings_type", "api_url_scale",
-    // External generation/feature fields
-    "assistant_prefill", "assistant_impersonation", "claude_use_sysprompt",
-    "use_makersuite_sysprompt", "squash_system_messages", "image_inlining",
-    "continue_prefill", "function_calling", "seed", "n",
-];
+/** Preset fingerprint fields never present in our exports. (酒馆预设已支持解析导入，不再拦截) */
+const UNSUPPORTED_PRESET_FIELDS: string[] = [];
 
 function isUnsupportedPresetFormat(obj: Record<string, unknown>): boolean {
     return UNSUPPORTED_PRESET_FIELDS.some(f => f in obj);
@@ -383,12 +374,15 @@ export function parsePresetFromJson(text: string, fallbackName: string = "导入
             preset.strip_texts = obj.strip_texts.filter((item: unknown): item is string => typeof item === "string");
         }
 
-        // Parse prompts if array
-        if (Array.isArray(obj.prompts)) {
+        // 兼容酒馆 (SillyTavern) 预设格式解析：
+        // 酒馆预设通常将 prompt_order 存为 [{ character_id, order: [...] }] 或 [{ identifier, enabled }]
+        // 且 prompts 里包含 main / jailbreak / worldInfo 等不同标识
+        const rawPrompts = Array.isArray(obj.prompts) ? obj.prompts : [];
+        if (rawPrompts.length > 0) {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            preset.prompts = obj.prompts.map((p: any) => normalizePresetPromptScope({
+            preset.prompts = rawPrompts.map((p: any) => normalizePresetPromptScope({
                 identifier: p.identifier || p.name || `prompt_${Date.now()}_${Math.random().toString(36).slice(2)}`,
-                name: String(p.name || "未命名"),
+                name: String(p.name || p.identifier || "未命名"),
                 role: String(p.role || "system"),
                 content: String(p.content || ""),
                 injection_depth: Number(p.injection_depth) || 0,
@@ -403,20 +397,24 @@ export function parsePresetFromJson(text: string, fallbackName: string = "导入
             }));
         }
 
-        // Parse prompt_order from the current flat export format.
+        // Parse prompt_order from the current flat export format or SillyTavern nested format
+        let rawOrderList: Array<{ identifier: string; enabled?: unknown }> = [];
         if (Array.isArray(obj.prompt_order)) {
-            const rawOrder: Array<{ identifier: string; enabled?: unknown }> =
-                (obj.prompt_order as unknown[]).filter((entry: unknown): entry is { identifier: string; enabled?: unknown } =>
+            // SillyTavern nesting: [{ character_id: ..., order: [...] }]
+            if (obj.prompt_order.length > 0 && Array.isArray((obj.prompt_order[0] as Record<string, unknown>)?.order)) {
+                rawOrderList = (obj.prompt_order[0] as { order: Array<{ identifier: string; enabled?: unknown }> }).order;
+            } else {
+                rawOrderList = (obj.prompt_order as unknown[]).filter((entry: unknown): entry is { identifier: string; enabled?: unknown } =>
                     !!entry && typeof entry === "object" && typeof (entry as { identifier?: unknown }).identifier === "string"
                 );
-            if (rawOrder.length > 0) {
-                preset.prompt_order = rawOrder.map((entry) => {
-                    return {
-                        identifier: String(entry.identifier),
-                        enabled: entry.enabled !== false,
-                    };
-                });
             }
+        }
+
+        if (rawOrderList.length > 0) {
+            preset.prompt_order = rawOrderList.map((entry) => ({
+                identifier: String(entry.identifier),
+                enabled: entry.enabled !== false,
+            }));
         }
 
         // 导入的 JSON 没带顺序表时，按 prompts 数组顺序补一份，
