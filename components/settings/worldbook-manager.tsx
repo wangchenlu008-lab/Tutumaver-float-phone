@@ -18,6 +18,31 @@ import { SwipeActionRow, useSwipeActions } from "@/components/ui/swipe-actions";
 import { notifyMascotPageContext } from "@/lib/mascot-events";
 import {worldBookFromDocumentText,readWorldBookDocumentText} from "@/lib/worldbook-document-import";
 import {useTouchSort} from "@/lib/use-touch-sort";
+import {estimateTokens} from "@/lib/token-counter";
+
+function getWorldBookStats(book: WorldBookConfig) {
+    const entries = book.entries || [];
+    let constantTokens = 0;
+    let regexTokens = 0;
+    let enabledEntries = 0;
+    for (const entry of entries) {
+        if (entry.disable) continue;
+        enabledEntries++;
+        const tokens = estimateTokens(entry.content || "");
+        if (entry.constant) {
+            constantTokens += tokens;
+        } else {
+            regexTokens += tokens;
+        }
+    }
+    return {
+        totalEntries: entries.length,
+        enabledEntries,
+        constantTokens,
+        regexTokens,
+        totalTokens: constantTokens + regexTokens,
+    };
+}
 
 export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {}) {
     const [books, setBooks] = useState<WorldBookConfig[]>([]);
@@ -493,11 +518,13 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
                         </div>
                     ) : (
                         <div className="grid grid-cols-2 gap-3">
-                            {books.map(book => (
+                            {books.map(book => {
+                                const stats = getWorldBookStats(book);
+                                return (
                                 <div
                                     key={book.id}
                                     className="ui-config-card min-w-0 cursor-pointer"
-                                    style={{ aspectRatio: "3 / 2", padding: "12px", justifyContent: "space-between" }}
+                                    style={{ minHeight: "108px", padding: "12px", justifyContent: "space-between" }}
                                     role="button"
                                     tabIndex={0}
                                     aria-label={`编辑 ${book.name || "世界书"}`}
@@ -511,19 +538,27 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
                                         }
                                     }}
                                 >
-                                    <div className="min-w-0 flex flex-col gap-1.5">
+                                    <div className="min-w-0 flex flex-col gap-1">
                                         <div className="min-w-0 flex items-center gap-[6px]">
                                             <BookOpen size={16} className="shrink-0" />
                                             <span className="truncate text-[calc(14.4px*var(--app-text-scale,1))] font-bold leading-tight text-[var(--c-text-title)]">{book.name}</span>
                                         </div>
-                                        <span className="menu-desc truncate">{book.description || `${book.entries?.length || 0} 个条目`}</span>
+                                        <span className="menu-desc truncate">{book.description || `${stats.totalEntries} 个条目`}</span>
                                     </div>
-                                    <div className="flex items-center justify-between gap-2">
-                                        <span className="menu-desc ts-12">条目 {book.entries?.length || 0}</span>
-                                        <ChevronLeft size={16} className="opacity-40" style={{ transform: "rotate(180deg)" }} />
+                                    <div className="flex items-center justify-between gap-1 min-w-0">
+                                        <div className="flex flex-col min-w-0 leading-tight">
+                                            <span className="menu-desc ts-11">条目 {stats.totalEntries} · {stats.totalTokens} tokens</span>
+                                            <div className="flex items-center gap-1 ts-10 font-semibold truncate">
+                                                <span className="text-black">常驻 {stats.constantTokens}</span>
+                                                <span className="opacity-40">+</span>
+                                                <span style={{ color: "#16a34a" }}>正则 {stats.regexTokens}</span>
+                                            </div>
+                                        </div>
+                                        <ChevronLeft size={16} className="opacity-40 shrink-0" style={{ transform: "rotate(180deg)" }} />
                                     </div>
                                 </div>
-                            ))}
+                                );
+                            })}
                         </div>
                     )}
                 </>
@@ -550,6 +585,33 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
                                     <span>删除世界书</span>
                                 </button>
                             </div>
+
+                            {(() => {
+                                const stats = getWorldBookStats(activeBook);
+                                return (
+                                    <div className="ui-entry-card flex flex-row items-center justify-between gap-2 !py-3 !px-4" style={{ cursor: "default" }}>
+                                        <div className="flex flex-col gap-0.5">
+                                            <span className="menu-desc ts-11">总条目</span>
+                                            <span className="ts-15 font-bold text-black">
+                                                {stats.totalEntries} 条
+                                                {stats.enabledEntries !== stats.totalEntries && (
+                                                    <span className="ts-11 font-normal opacity-60 ml-1">
+                                                        (已启用 {stats.enabledEntries})
+                                                    </span>
+                                                )}
+                                            </span>
+                                        </div>
+                                        <div className="flex flex-col items-end gap-0.5">
+                                            <span className="menu-desc ts-11">总计 {stats.totalTokens} tokens</span>
+                                            <div className="flex items-center gap-1.5 ts-13 font-bold">
+                                                <span className="text-black">常驻 {stats.constantTokens}</span>
+                                                <span className="opacity-40 font-normal">+</span>
+                                                <span style={{ color: "#16a34a" }}>正则 {stats.regexTokens}</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                );
+                            })()}
 
                             <h2 className="mx-2 mb-0 mt-2 ts-20 font-bold leading-none text-black">Worldbook Info</h2>
                             <div className="ui-entry-card" style={{ cursor: "default" }}>
@@ -682,6 +744,15 @@ export function WorldBookManager({ isActive = true }: { isActive?: boolean } = {
                                                             <div className="flex items-center gap-1.5 flex-wrap">
                                                                 <span className="ui-tag" data-variant="muted">
                                                                     {entry.key || "(无触发词)"}
+                                                                </span>
+                                                                <span
+                                                                    className="ui-tag font-semibold"
+                                                                    style={{
+                                                                        color: entry.constant ? "#000000" : "#16a34a",
+                                                                        opacity: entry.disable ? 0.5 : 1,
+                                                                    }}
+                                                                >
+                                                                    {estimateTokens(entry.content || "")} tok
                                                                 </span>
                                                                 {entry.constant && <span className="ui-status-tag" data-variant="warning">常驻激活</span>}
                                                                 {entry.use_regex && !entry.constant && <span className="ui-status-tag" data-variant="action">正则触发</span>}

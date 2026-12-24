@@ -597,7 +597,7 @@ export function importCharacterBook(
     charName: string,
     rawBook: { name?: string; description?: string; entries?: unknown[] }
 ): WorldBookConfig {
-    const bookName = rawBook.name?.trim() || `${charName || "角色"} 的世界书`;
+    const bookName = charName?.trim() || rawBook.name?.trim() || "导入的角色世界书";
     const newBook = createWorldBook(bookName);
     if (rawBook.description) newBook.description = rawBook.description;
     if (Array.isArray(rawBook.entries)) {
