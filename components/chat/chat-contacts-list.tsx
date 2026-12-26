@@ -412,46 +412,113 @@ export function ChatContactsList({ onCloseApp, onSelectSession, onSelectMascot, 
             </div>
 
             {/* Friend Request List Modal */}
-            {showRequestList && (
+            {showRequestList && (() => {
+                const addedIds = new Set(contacts.map(c => c.characterId));
+                const requestedIds = new Set(pendingRequests.map(r => r.characterId));
+                const discoverableChars = loadCharacters().filter(ch => !addedIds.has(ch.id) && !requestedIds.has(ch.id));
+                const hasAnyItem = pendingRequests.length > 0 || discoverableChars.length > 0;
+                return (
                 <div className="modal-overlay" onClick={() => setShowRequestList(false)}>
                     <div className="modal-dialog freq-dialog" onClick={e => e.stopPropagation()}>
                         <div className="ts-17 font-semibold text-center text-[var(--c-text-title)]">
-                            推荐
+                            发现更多人
                         </div>
-                        {pendingRequests.length === 0 ? (
+                        {!hasAnyItem ? (
                             <div className="py-6 text-center text-[var(--c-text)] ts-14">
-                                暂无好友申请
+                                暂无好友申请或未添加的名册角色
                             </div>
                         ) : (
                             <div className="freq-list">
-                                {pendingRequests.map(req => {
-                                    const char = getCharForRequest(req);
-                                    return (
-                                        <div
-                                            key={req.id}
-                                            className="freq-list-item"
-                                            onClick={() => setSelectedRequest(req)}
-                                        >
-                                            <div className="freq-avatar">
-                                                {resolveChatCharacterAvatar(char) ? (
-                                                    <img src={resolveChatCharacterAvatar(char) || ""} alt="" />
-                                                ) : (
-                                                    <div className="freq-avatar-fallback">
-                                                        {(char ? resolveChatCharacterDisplayName(char) : "?")[0]}
+                                {pendingRequests.length > 0 && (
+                                    <>
+                                        <div className="ts-12 text-[var(--c-icon)] px-1 pt-1">好友申请</div>
+                                        {pendingRequests.map(req => {
+                                            const char = getCharForRequest(req);
+                                            return (
+                                                <div
+                                                    key={req.id}
+                                                    className="freq-list-item"
+                                                    onClick={() => setSelectedRequest(req)}
+                                                >
+                                                    <div className="freq-avatar">
+                                                        {resolveChatCharacterAvatar(char) ? (
+                                                            <img src={resolveChatCharacterAvatar(char) || ""} alt="" />
+                                                        ) : (
+                                                            <div className="freq-avatar-fallback">
+                                                                {(char ? resolveChatCharacterDisplayName(char) : "?")[0]}
+                                                            </div>
+                                                        )}
                                                     </div>
-                                                )}
-                                            </div>
-                                            <div className="flex-1 overflow-hidden">
-                                                <div className="menu-label font-medium truncate">
-                                                    {char ? resolveChatCharacterDisplayName(char) : "未知角色"}
+                                                    <div className="flex-1 overflow-hidden">
+                                                        <div className="menu-label font-medium truncate">
+                                                            {char ? resolveChatCharacterDisplayName(char) : "未知角色"}
+                                                        </div>
+                                                        <div className="ts-12 text-[var(--c-text)] truncate mt-[2px]">
+                                                            {req.message}
+                                                        </div>
+                                                    </div>
                                                 </div>
-                                                <div className="ts-12 text-[var(--c-text)] truncate mt-[2px]">
-                                                    {req.message}
+                                            );
+                                        })}
+                                    </>
+                                )}
+                                {discoverableChars.length > 0 && (
+                                    <>
+                                        <div className="ts-12 text-[var(--c-icon)] px-1 pt-2">名册中未添加的角色</div>
+                                        {discoverableChars.map(char => {
+                                            const displayName = resolveChatCharacterDisplayName(char) || "UNNAMED";
+                                            const avatar = resolveChatCharacterAvatar(char);
+                                            const phone = getCharacterPhoneNumber(char.id);
+                                            return (
+                                                <div key={char.id} className="freq-list-item">
+                                                    <div className="freq-avatar">
+                                                        {avatar ? (
+                                                            <img src={avatar} alt="" />
+                                                        ) : (
+                                                            <div className="freq-avatar-fallback">
+                                                                {displayName[0]}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                    <div className="flex-1 overflow-hidden">
+                                                        <div className="menu-label font-medium truncate">
+                                                            {displayName}
+                                                        </div>
+                                                        <div className="ts-12 text-[var(--c-text)] truncate mt-[2px]">
+                                                            {phone ? `手机号 ${phone}` : (char.persona ? char.persona.slice(0, 24) : "未添加为好友")}
+                                                        </div>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        className="ui-btn ui-btn-success"
+                                                        style={{ padding: "4px 10px", fontSize: "calc(12px*var(--app-text-scale,1))", flexShrink: 0 }}
+                                                        onClick={() => {
+                                                            addChatContact(char.id);
+                                                            clearRequestsForCharacter(char.id);
+                                                            dispatchFriendRequestUpdated();
+                                                            const sess = createOrGetSession(char.id);
+                                                            if (loadChatMessages(sess.id).length === 0) {
+                                                                const charIdentity = resolveUserIdentity(char.id, "chat");
+                                                                const userName = charIdentity?.name || identity?.name || "你";
+                                                                pushChatMessage({
+                                                                    sessionId: sess.id,
+                                                                    role: "system",
+                                                                    content: `${userName}已添加了${char.name || "用户"}，现在可以开始聊天了。`,
+                                                                    status: "sent",
+                                                                });
+                                                            }
+                                                            refresh();
+                                                            setShowRequestList(false);
+                                                            onSelectSession(sess);
+                                                        }}
+                                                    >
+                                                        添加
+                                                    </button>
                                                 </div>
-                                            </div>
-                                        </div>
-                                    );
-                                })}
+                                            );
+                                        })}
+                                    </>
+                                )}
                             </div>
                         )}
                         <button
@@ -462,7 +529,8 @@ export function ChatContactsList({ onCloseApp, onSelectSession, onSelectMascot, 
                         </button>
                     </div>
                 </div>
-            )}
+                );
+            })()}
 
             {/* Friend Request Detail Modal */}
             {selectedRequest && (() => {
