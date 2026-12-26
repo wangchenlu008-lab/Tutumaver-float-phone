@@ -46,6 +46,7 @@ export function normalizeVisionImagePromptLimit(value: unknown): number {
 export type ChatContact = {
     id: string; // unique contact id
     characterId: string; // links to global character in character-storage.ts
+    userIdentityId?: string; // 归属的用户人设 ID，隔离不同小号的好友列表
     nickname?: string;
     addedAt: string; // ISO date
 };
@@ -130,6 +131,7 @@ export type ChatSession = {
     groupMutes?: Record<string, string>; // (characterId | "self") → mute expiry ISO
     allowAdminActionsOnUser?: boolean; // characters may kick/mute the user (default off)
     isSpectator?: boolean; // 围观群：用户不在群内，只能生成/线下
+    userIdentityId?: string; // 归属的用户人设 ID，隔离不同小号的私聊会话
 };
 
 export type ChatMessageStatus = "sending" | "sent" | "read" | "failed" | "rejected";
@@ -1344,13 +1346,16 @@ function _loadAllMessages(): ChatMessage[] {
 
 // ── CRUD for Contacts ─────────────────────────
 export function loadChatContacts(): ChatContact[] {
+    const activeIdentity = getActiveIdentityId();
     let normalized = normalizeChatContacts(_contactsCache);
     normalized = restoreContactsForPrivateSessions(normalized.items, _sessionsCache);
     if (normalized.changed) {
         _contactsCache = normalized.items;
         if (_hydrated && typeof window !== "undefined") dbReplaceContacts(normalized.items);
     }
-    return _contactsCache;
+    // 过滤逻辑：如果设定了当前活跃人设，只返回属于该人设的好友；未打标的旧数据归属于默认主号（null 或首个身份）
+    if (!activeIdentity) return _contactsCache;
+    return _contactsCache.filter(c => !c.userIdentityId || c.userIdentityId === activeIdentity);
 }
 
 export function saveChatContacts(contacts: ChatContact[]) {
@@ -1369,15 +1374,19 @@ export function addChatContact(characterId: string): ChatContact | null {
     // 任何一条"重新加上好友"的路径都会走到这里（通过好友申请、搜索添加、
     // 后台引擎重新建联系），统一在这里解除删除状态，不会漏。
     unmarkContactRemoved(characterId);
+    const activeIdentity = getActiveIdentityId();
     const contacts = loadChatContacts();
     if (contacts.find(c => c.characterId === characterId)) return null; // already exists
 
     const newContact: ChatContact = {
         id: `contact_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         characterId,
+        userIdentityId: activeIdentity || undefined,
         addedAt: new Date().toISOString()
     };
-    saveChatContacts([...contacts, newContact]);
+    // 注意：saveChatContacts 存的是全量，直接把当前新条目追加到缓存中即可
+    _contactsCache.push(newContact);
+    saveChatContacts(_contactsCache);
     return newContact;
 }
 
@@ -1387,8 +1396,23 @@ export function removeChatContact(characterId: string) {
     markContactRemoved(characterId);
 }
 
+// ── Identity Scoping ──────────────────────────
+export function getActiveIdentityId(): string | null {
+    if (typeof window === "undefined") return null;
+    return localStorage.getItem("active_user_identity_id") || null;
+}
+
+export function setActiveIdentityId(id: string): void {
+    if (typeof window === "undefined") return;
+    localStorage.setItem("active_user_identity_id", id);
+    window.dispatchEvent(new CustomEvent("active-identity-changed", { detail: { id } }));
+    window.dispatchEvent(new CustomEvent("chat-sessions-updated"));
+    window.dispatchEvent(new CustomEvent("chat-contacts-updated"));
+}
+
 // ── CRUD for Sessions ─────────────────────────
 export function loadChatSessions(): ChatSession[] {
+    const activeIdentity = getActiveIdentityId();
     const normalized = normalizeChatSessions(_sessionsCache);
     const redirectedMessages = redirectMessagesToPreferredSessions(normalized.redirects);
     const refreshed = refreshSessionPreviewMetadata(normalized.items);
@@ -1396,7 +1420,9 @@ export function loadChatSessions(): ChatSession[] {
         _sessionsCache = refreshed.items;
         if (_hydrated && typeof window !== "undefined") dbReplaceSessions(refreshed.items);
     }
-    return _sessionsCache;
+    if (!activeIdentity) return _sessionsCache;
+    // 群聊保持全人设可见（或共享），私聊只返回归属于当前人设的会话
+    return _sessionsCache.filter(s => s.isGroup || !s.userIdentityId || s.userIdentityId === activeIdentity);
 }
 
 export function saveChatSessions(sessions: ChatSession[]) {
@@ -1415,13 +1441,16 @@ export function saveChatSessions(sessions: ChatSession[]) {
 }
 
 export function createOrGetSession(contactId: string): ChatSession {
+    const activeIdentity = getActiveIdentityId();
     const sessions = loadChatSessions();
-    const existing = sessions.find(s => s.contactId === contactId);
+    // 寻找匹配角色且匹配当前活跃人设的会话
+    const existing = sessions.find(s => s.contactId === contactId && (!activeIdentity || s.userIdentityId === activeIdentity));
     if (existing) return existing;
 
     const newSession: ChatSession = {
         id: `sess_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         contactId,
+        userIdentityId: activeIdentity || undefined,
         unreadCount: 0,
         updatedAt: new Date().toISOString(),
         isPinned: false,

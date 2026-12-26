@@ -65,6 +65,10 @@ function fileToDataUrl(file: File, maxSize = 400, quality = 0.8): Promise<string
 export function UserIdentitySettings() {
     const { setSubpageRightAction } = useContext(SettingsContext);
     const [identities, setIdentitiesRaw] = useState<UserIdentity[]>([]);
+    const [activeIdentityId, setActiveIdentityState] = useState<string | null>(() => {
+        if (typeof window === "undefined") return null;
+        return localStorage.getItem("active_user_identity_id") || null;
+    });
     const [editingId, setEditingId] = useState<string | null>(null);
     const [isNewIdentity, setIsNewIdentity] = useState(false);
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -178,6 +182,25 @@ export function UserIdentitySettings() {
                                 )}
 
                                 <div className="flex gap-2 shrink-0 items-center">
+                                    <button
+                                        type="button"
+                                        onClick={(event) => {
+                                            event.stopPropagation();
+                                            const nextId = activeIdentityId === identity.id ? "" : identity.id;
+                                            localStorage.setItem("active_user_identity_id", nextId);
+                                            setActiveIdentityState(nextId || null);
+                                            window.dispatchEvent(new CustomEvent("active-identity-changed", { detail: { id: nextId } }));
+                                            window.dispatchEvent(new CustomEvent("chat-sessions-updated"));
+                                            window.dispatchEvent(new CustomEvent("chat-contacts-updated"));
+                                        }}
+                                        className={`ts-12 px-2 py-1 rounded-full border ${
+                                            (activeIdentityId === identity.id || (!activeIdentityId && identities[0]?.id === identity.id))
+                                                ? "bg-black text-white border-black font-semibold"
+                                                : "bg-white text-gray-600 border-gray-300"
+                                        }`}
+                                    >
+                                        {(activeIdentityId === identity.id || (!activeIdentityId && identities[0]?.id === identity.id)) ? "使用中" : "切换"}
+                                    </button>
                                     <button
                                         type="button"
                                         onClick={(event) => {
