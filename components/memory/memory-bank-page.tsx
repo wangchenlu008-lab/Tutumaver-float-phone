@@ -1,6 +1,6 @@
 "use client";
 import {memoryContentLimit,splitMemoryText,joinMemorySegments,compareMemoryChronology,detectMemoryMergeGroups,planMemoryMerge} from "@/lib/memory-entry-parts";
-import {memoryRunState,pauseMemoryRun,resumeMemoryRun} from "@/lib/memory-runtime";
+import {memoryRunSignal,memoryRunState,pauseMemoryRun,resumeMemoryRun} from "@/lib/memory-runtime";
 import { ChatMemorySelector } from './chat-memory-selector';
 import { batchSyncLiveMemory } from "@/lib/live-memory-sync";
 import { loadWeverseState } from "@/lib/weverse-storage";
@@ -27,6 +27,8 @@ import {
     deleteCharacterMemoriesByType,
     getAllCharacterIdsWithMemories,
     getMemoryCountByType,
+    getEventCounter,
+    getCoreMemoryCounter,
     getLastSummarizedTimestamp,
     getLastCoreSummarizedTimestamp,
 } from "@/lib/memory-storage";
@@ -233,6 +235,21 @@ export function MemoryBankPage({
     const [expandedId, setExpandedId] = useState<string | null>(null);
     const [,refreshRunState]=useState(0);
     useEffect(()=>{const refresh=()=>refreshRunState(n=>n+1);window.addEventListener("memory-run-updated",refresh);return()=>window.removeEventListener("memory-run-updated",refresh);},[]);
+    useEffect(() => {
+        if (view !== "detail" || !selectedCharId) return;
+        const readProgress = () => {
+            const run = memoryRunState(selectedCharId);
+            return [getEventCounter(selectedCharId), getCoreMemoryCounter(selectedCharId), Boolean(memoryRunSignal(selectedCharId)), (run.retryAfter ?? 0) > Date.now()].join(":");
+        };
+        let previous = readProgress();
+        const timer = window.setInterval(() => {
+            const next = readProgress();
+            if (next === previous) return;
+            previous = next;
+            refreshRunState(n => n + 1);
+        }, 1000);
+        return () => window.clearInterval(timer);
+    }, [view, selectedCharId]);
     const [loading, setLoading] = useState(false);
     const [selecting, setSelecting] = useState(false);
     const [chatSelectionOpen, setChatSelectionOpen] = useState(false);
@@ -855,10 +872,31 @@ export function MemoryBankPage({
 
     // ── Detail View ──
     if (view === "detail" && selectedChar) {
+        const id = selectedChar.id;
+        const automaticConfig = loadMemoryConfig();
+        const state = memoryRunState(id);
+        const isRunning = Boolean(memoryRunSignal(id));
+        const progressRows = [
+            { label: "自动长期总结", count: getEventCounter(id), target: automaticConfig.summarizationEventInterval, unit: "条有效事件", enabled: automaticConfig.autoSummarizeEnabled },
+            { label: "自动核心总结", count: getCoreMemoryCounter(id), target: automaticConfig.coreSummarizationInterval, unit: "批长期记忆", enabled: automaticConfig.autoBuildCoreEnabled },
+        ];
         return (
             <div className="flex flex-col absolute inset-0 overflow-hidden" style={{ padding: "0 16px" }}>
                 {/* Content */}
                 <div className="memory-detail-scroll flex-1 overflow-y-auto flex flex-col gap-2 min-h-0">
+                    <section className="g-card" aria-label="自动总结进度" style={{padding:12,marginTop:12}}>
+                        <strong className="ts-14">自动总结进度</strong>
+                        <div aria-live="polite">
+                            {progressRows.map(({label,count,target,unit,enabled}) => {
+                                const remaining = Math.max(0, target - count);
+                                const progress = remaining > 0 ? `还差 ${remaining} ${unit}` : "已达阈值";
+                                const status = !enabled ? "已关闭" : state.paused ? "已暂停" : remaining > 0 ? "" : isRunning ? "记忆任务进行中" : (state.retryAfter ?? 0) > Date.now() ? "冷却中" : "等待调度";
+                                return <p key={label} className="ts-12" style={{marginTop:6}}>{label}：已累计 {count} / {target} {unit} · {progress}{status ? ` · ${status}` : ""}</p>;
+                            })}
+                        </div>
+                        {state.error && <p className="ts-12 text-secondary" style={{marginTop:6}}>最近提示：{state.error}</p>}
+                        <p className="ts-12 text-secondary" style={{marginTop:6}}>这里显示实际触发计数，不是下方历史记录的总条数。</p>
+                    </section>
                     {(activeTab === "short" || activeTab === "shared") && <div style={{ display: "flex", flexWrap: "wrap", gap: 8, padding: "12px 0" }}>
                         <button className="ui-btn" onClick={() => setChatSelectionOpen(true)} disabled={summarizing || selecting}>选择 Chat 提炼</button>
                         <button className="ui-btn" disabled={summarizing} onClick={() => { setSelecting(v => !v); setPickedEntries(new Set()); }}>{selecting ? "取消选择" : "选择其他事件"}</button>
