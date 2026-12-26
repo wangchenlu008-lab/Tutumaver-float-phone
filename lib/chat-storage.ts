@@ -935,6 +935,7 @@ function isPreferredContact(candidate: ChatContact, current: ChatContact): boole
 
 function normalizeChatContacts(contacts: ChatContact[]): NormalizedList<ChatContact> {
     const normalized: ChatContact[] = [];
+    // 按 identityId + characterId 复合键去重，保证不同人设下可分别添加同一个角色为好友
     const indexByCharacter = new Map<string, number>();
     let changed = false;
 
@@ -945,9 +946,10 @@ function normalizeChatContacts(contacts: ChatContact[]): NormalizedList<ChatCont
             continue;
         }
         const item = characterId === contact.characterId ? contact : { ...contact, characterId };
-        const existingIndex = indexByCharacter.get(characterId);
+        const identityKey = (contact.userIdentityId || "default") + "_" + characterId;
+        const existingIndex = indexByCharacter.get(identityKey);
         if (existingIndex === undefined) {
-            indexByCharacter.set(characterId, normalized.length);
+            indexByCharacter.set(identityKey, normalized.length);
             normalized.push(item);
             if (item !== contact) changed = true;
             continue;
@@ -1010,6 +1012,7 @@ function normalizeChatSessions(sessions: ChatSession[]): NormalizedSessionList {
     }
 
     const normalized: ChatSession[] = [];
+    // 使用 identityId + contactId 作为唯一键，实现身份下的会话隔离
     const privateIndexByContact = new Map<string, number>();
 
     for (const id of idOrder) {
@@ -1020,9 +1023,10 @@ function normalizeChatSessions(sessions: ChatSession[]): NormalizedSessionList {
             continue;
         }
 
-        const existingIndex = privateIndexByContact.get(session.contactId);
+        const identityKey = (session.userIdentityId || "default") + "_" + session.contactId;
+        const existingIndex = privateIndexByContact.get(identityKey);
         if (existingIndex === undefined) {
-            privateIndexByContact.set(session.contactId, normalized.length);
+            privateIndexByContact.set(identityKey, normalized.length);
             normalized.push(session);
             continue;
         }
@@ -1091,26 +1095,26 @@ function restoreContactsForPrivateSessions(contacts: ChatContact[], sessions: Ch
         && !removedByUser.has(session.contactId)
         && Boolean(getLastVisibleSessionMessage(session.id))
     );
-    if (privateSessionsWithMessages.length === 0 || contacts.length >= privateSessionsWithMessages.length) {
-        return { items: contacts, changed: false };
-    }
-    if (contacts.length > 0 && contacts.length > Math.floor(privateSessionsWithMessages.length / 2)) {
+    if (privateSessionsWithMessages.length === 0) {
         return { items: contacts, changed: false };
     }
 
-    const contactIds = new Set(contacts.map(contact => contact.characterId));
+    // 复合键：identityId + characterId
+    const contactKeys = new Set(contacts.map(contact => (contact.userIdentityId || "default") + "_" + contact.characterId));
     const restored: ChatContact[] = [...contacts];
     let changed = false;
 
     for (const session of privateSessionsWithMessages) {
-        if (contactIds.has(session.contactId)) continue;
+        const sessionKey = (session.userIdentityId || "default") + "_" + session.contactId;
+        if (contactKeys.has(sessionKey)) continue;
         const safeId = session.contactId.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 80) || Date.now().toString(36);
         restored.push({
-            id: `contact_recovered_${safeId}`,
+            id: `contact_recovered_${safeId}_${Date.now().toString(36)}`,
             characterId: session.contactId,
+            userIdentityId: session.userIdentityId,
             addedAt: session.updatedAt || new Date().toISOString(),
         });
-        contactIds.add(session.contactId);
+        contactKeys.add(sessionKey);
         changed = true;
     }
 
